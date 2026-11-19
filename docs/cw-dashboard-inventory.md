@@ -2,7 +2,7 @@
 
 > これは受注売上 Web アプリ内に作った**試作版**の仕様です。
 > 今後は受注売上とは別の Spreadsheet・GAS で作る方針になりました（2026-11-16）。
-> 単独構築版の仕様は `docs/cw-inventory-spec.md`、引き継ぎは `docs/cw-inventory-handoff.md` を参照。
+> 単独構築版の仕様は `handoff/cw-inventory/02_仕様書.md`、引き継ぎは `handoff/cw-inventory/01_引き継ぎ書.md` を参照。
 
 `CW_Dashboard_Design_Handoff_Prompt` を共通Master UIとして実装したSCMページ。
 営業ページ（`docs/cw-dashboard-b2b.md`）と `Styles.html` を共有する（§22）。

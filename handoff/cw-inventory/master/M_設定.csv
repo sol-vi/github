@@ -1,0 +1,13 @@
+﻿設定キー,設定項目,値,説明
+low_days,要補充：在庫日数（未満）,14,発注点が決まらない商品の要補充基準
+healthy_days,適正：在庫日数（以下）,90,
+excess_days,過剰：在庫日数（以下）,365,これを超えたら大幅過剰
+stagnant_days,滞留：最終出庫からの日数（超）,90,
+expiry_soon_days,期限接近：残日数（以下）,90,
+stale_days,データ更新：警告を出す日数（超）,7,在庫の最終入庫日からこの日数を超えたら注意を出す
+include_statuses,出庫に数える受注ステータス,,Zoho のステータス値をカンマ区切り。実 CSV の値で決める（要確認）
+exclude_not_shipped,出荷対象外フラグの明細を除く,TRUE,CF.出荷対象外フラグ の意味は要確認
+home_url,ホーム（コックピット）の URL,,空ならリンクを出さない
+nav_links,他のダッシュボード,,表示名|URL をカンマ区切り
+inbox_folder_id,Drive：取込待ちフォルダ,,取り込み方法 A のみ
+archive_folder_id,Drive：取込済みフォルダ,,取り込み方法 A のみ
