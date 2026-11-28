@@ -494,7 +494,7 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 		mode = m;
 		const live = m !== 'replay';
 		$('mode').textContent = live ? 'LIVE' : 'REPLAY'; $('mode').classList.toggle('live', live);
-		$('bar').hidden = live; $('livebox').hidden = m !== 'mcp';
+		$('bar').hidden = live; $('livebox').hidden = !live;
 		pos.clear(); frame.snap = true;
 	}
 
@@ -581,7 +581,10 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 			watch(list[0].id);
 		} catch (e) { say(explain(e), true); }
 	}
-	$('session').addEventListener('change', (e) => watch(e.target.value));
+	$('session').addEventListener('change', (e) => {
+		if (mode === 'mcp') watch(e.target.value);
+		else fetch('/watch?f=' + encodeURIComponent(e.target.value)).then(() => { pos.clear(); frame.snap = true; }).catch(() => {});
+	});
 	$('golive').addEventListener('click', () => {
 		if (mode === 'mcp') { clearTimeout(timer); watching = null; $('golive').textContent = 'ライブで見る'; startReplay(); } else goLive();
 	});
@@ -602,6 +605,15 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 		$('sub').textContent = '実行中のセッションをそのまま表示しています。';
 		const es = new EventSource('/events');
 		es.onmessage = (m) => { const d = JSON.parse(m.data); skew = Date.now() - d.now; raws = d.raw; metaAgents = d.agents; rebuild(); };
+		const refresh = () => fetch('/sessions').then((r) => r.json()).then((d) => { // この PC にあるセッションの一覧
+			if (document.activeElement === $('session')) return;
+			const ago = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? 'たった今' : m < 60 ? `${m}分前` : `${Math.round(m / 60)}時間前`; };
+			$('session').innerHTML = `<option value="">自動（いちばん最近動いたセッション）</option>`
+				+ d.list.map((s) => `<option value="${esc(s.file)}"${!d.auto && s.file === d.current ? ' selected' : ''}>${esc(s.label)}（${ago(s.mtime)}）</option>`).join('');
+			const cur = d.list.find((s) => s.file === d.current);
+			say(cur ? `表示中: ${cur.label}` : 'セッションの記録がまだありません。');
+		}).catch(() => {});
+		refresh(); setInterval(refresh, 10000);
 		es.onerror = () => { $('sub').textContent = 'サーバーに接続できません。node agent-town/server.mjs を起動してください。'; };
 	}
 	readColors(); resize(); requestAnimationFrame(frame);

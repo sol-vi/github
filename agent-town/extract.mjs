@@ -48,16 +48,39 @@ function readLines(file, who) {
 	return rows;
 }
 
-// 現在の作業ディレクトリに対応する、いちばん新しいセッションのメイン記録を探す
-export function findLatestSession(cwd = process.cwd()) {
-	const root = path.join(os.homedir(), '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
-	if (!fs.existsSync(root)) return null;
-	const files = fs.readdirSync(root).filter((f) => f.endsWith('.jsonl'))
-		.map((f) => path.join(root, f))
-		.map((f) => ({ f, m: fs.statSync(f).mtimeMs }))
-		.sort((a, b) => b.m - a.m);
-	return files[0]?.f ?? null;
+export const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+export const pointerFile = path.join(configDir, 'agent-town-current.json'); // hook.mjs が書く「いま動いているセッション」
+
+const labelCache = new Map();
+function labelOf(file) { // 記録の冒頭から作業フォルダ名を拾う
+	if (labelCache.has(file)) return labelCache.get(file);
+	let label = path.basename(path.dirname(file));
+	try {
+		const fd = fs.openSync(file, 'r'), buf = Buffer.alloc(65536), n = fs.readSync(fd, buf, 0, buf.length, 0);
+		fs.closeSync(fd);
+		const m = buf.toString('utf8', 0, n).match(/"cwd":"((?:[^"\\]|\\.)*)"/);
+		if (m) { label = path.basename(JSON.parse(`"${m[1]}"`)); labelCache.set(file, label); }
+	} catch {}
+	return label;
 }
+
+// 最近更新されたセッションのメイン記録を、新しい順に返す (どのプロジェクトのものでも)
+export function listSessions(limit = 12) {
+	const files = new Set();
+	const root = path.join(configDir, 'projects');
+	if (fs.existsSync(root)) {
+		for (const d of fs.readdirSync(root)) {
+			let names = [];
+			try { names = fs.readdirSync(path.join(root, d)); } catch { continue; }
+			for (const f of names) if (f.endsWith('.jsonl')) files.add(path.join(root, d, f));
+		}
+	}
+	try { const p = JSON.parse(fs.readFileSync(pointerFile, 'utf8')).file; if (p && fs.existsSync(p)) files.add(p); } catch {}
+	return [...files].map((file) => ({ file, mtime: fs.statSync(file).mtimeMs }))
+		.sort((a, b) => b.mtime - a.mtime).slice(0, limit)
+		.map((x) => ({ ...x, label: labelOf(x.file) }));
+}
+export const findLatestSession = () => listSessions(1)[0]?.file ?? null;
 
 export function readSession(mainFile) {
 	const raw = [], agents = [];
