@@ -64,6 +64,7 @@ export function readSession(mainFile) {
 	if (!mainFile || !fs.existsSync(mainFile)) return { raw, agents, now: Date.now() };
 	raw.push(...readLines(mainFile, 'main'));
 
+	const keyOf = new Map(); // サブエージェントの id → メイン側の Agent 呼び出しの鍵
 	const sub = path.join(mainFile.replace(/\.jsonl$/, ''), 'subagents');
 	if (fs.existsSync(sub)) {
 		for (const f of fs.readdirSync(sub).filter((f) => /^agent-.*\.jsonl$/.test(f)).sort()) {
@@ -71,8 +72,21 @@ export function readSession(mainFile) {
 			let meta = {};
 			try { meta = JSON.parse(fs.readFileSync(path.join(sub, `agent-${id}.meta.json`), 'utf8')); } catch {}
 			const key = meta.toolUseId ?? id; // メイン側の Agent 呼び出しと同じ鍵でそろえる
+			keyOf.set(id, key);
 			agents.push({ key, type: meta.agentType, desc: meta.description, finished: !!meta.finished });
 			raw.push(...readLines(path.join(sub, f), key));
+		}
+	}
+
+	// hook.mjs が書いた承認待ちの記録
+	const approvals = mainFile.replace(/\.jsonl$/, '.approvals.ndjson');
+	if (fs.existsSync(approvals)) {
+		for (const line of fs.readFileSync(approvals, 'utf8').split('\n')) {
+			if (!line) continue;
+			try {
+				const a = JSON.parse(line);
+				raw.push({ t: a.t, w: a.agent ? keyOf.get(a.agent) ?? a.agent : 'main', role: 'approval', tool: a.tool, detail: a.detail });
+			} catch {}
 		}
 	}
 	return { raw, agents, now: Date.now() };

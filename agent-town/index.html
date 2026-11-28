@@ -97,6 +97,9 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 .switch { font: 600 13px var(--body); color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 6px 12px; cursor: pointer; }
 .switch:focus-visible, .live select:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .badge.main, .log .n.main { background: var(--ink); color: var(--bg); }
+.alert { margin: 0; padding: 9px 12px; background: var(--accent); color: #1a2530; font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
+.roster li.wait { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.need { color: var(--ink); background: var(--accent); color: #1a2530; padding: 0 5px; border-radius: 3px; }
 .empty { padding: 14px; color: var(--muted); font: 13px var(--body); }
 </style>
 
@@ -115,6 +118,7 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 	</div>
 
 	<section class="stage" aria-label="町の様子">
+		<p class="alert" id="alert" role="status" hidden></p>
 		<canvas id="town" role="img" aria-label="Claude とサブエージェントが建物のあいだを移動して作業する様子"></canvas>
 		<ul class="legend" id="legend"></ul>
 	</section>
@@ -177,6 +181,8 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 	// ---- 記録の解釈 ---------------------------------------------------------
 	// raw: {t, w, role, content, tur, meta}  w は 'main' かサブエージェントの鍵 (Agent 呼び出しの id)
 	function toRecords(x) {
+		if (x.role === 'approval') return [{ t: x.t, w: x.w, k: 'approval', tool: x.tool, id: x.id, req: x.req, detail: clip(x.detail, 90) }];
+		if (x.role === 'answer') return [{ t: x.t, w: x.w, k: 'answer', id: x.id, req: x.req }];
 		const out = [], c = x.content;
 		const isPrompt = (s) => x.role === 'user' && x.w === 'main' && !x.meta && s && !/^\s*[<\[]/.test(s);
 		if (typeof c === 'string') { if (isPrompt(c)) out.push({ t: x.t, w: x.w, k: 'prompt', text: clip(c, 60) }); return out; }
@@ -213,6 +219,12 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 			let prev = null, w = 0;
 			for (const r of recs) { if (prev != null) w += Math.min(r.t - prev, 8000); prev = r.t; r.t = w; }
 		}
+		{ // 承認の記録を、該当するツール呼び出しをしたエージェントに結び付ける。対応のない返事は捨てる
+			const owner = new Map(recs.filter((r) => r.k === 'tool').map((r) => [r.id, r.w])), reqOwner = new Map();
+			for (const r of recs) if (r.k === 'approval') { if (r.id && owner.has(r.id)) r.w = owner.get(r.id); if (r.req) reqOwner.set(r.req, r.w); }
+			recs = recs.filter((r) => r.k !== 'answer' || (r.req ? reqOwner.has(r.req) : owner.has(r.id)));
+			for (const r of recs) if (r.k === 'answer') r.w = r.req ? reqOwner.get(r.req) : owner.get(r.id);
+		}
 		const map = new Map([['main', { key: 'main', desc: 'Claude', type: '指示役' }]]);
 		const ensure = (k) => { if (!map.has(k)) map.set(k, { key: k, desc: 'サブエージェント', type: 'agent' }); return map.get(k); };
 		const mainResult = new Map();
@@ -245,20 +257,31 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 	function stateAt(a, at) {
 		if (a.start == null || at < a.start) return null;
 		if (a.doneT != null && at >= a.doneT) return { where: 'hall', mode: 'done', label: '完了', detail: '', gone: at - a.doneT > 20000 };
-		let s = { where: 'hall', mode: 'think', label: '', detail: '' }, lastK = null, lastT = a.start;
-		const open = new Map(); // 並行して呼ばれたツールは、全部終わるまで作業中のまま
+		const open = new Map(); // 実行中のツール。並行して呼ばれたものは全部終わるまで作業中のまま
+		let where = 'hall', err = false, lastK = null, lastT = a.start, orphan = null;
 		for (const e of a.ev) {
 			if (e.t > at) break;
 			lastK = e.k; lastT = e.t;
-			if (e.k === 'tool') { open.set(e.id, e); s = { where: catOf(e.tool), mode: 'work', label: shortTool(e.tool), detail: e.detail }; }
-			else if (e.k === 'result' && open.delete(e.id)) {
-				const rest = [...open.values()].pop();
-				s = rest ? { where: catOf(rest.tool), mode: 'work', label: shortTool(rest.tool), detail: rest.detail } : { ...s, mode: 'think', err: e.err };
+			if (e.k === 'tool') {
+				const wait = orphan && orphan.tool === e.tool && e.t - orphan.t < 15000 ? orphan : null;
+				if (wait) orphan = null;
+				open.set(e.id, { e, wait }); where = catOf(e.tool);
+			} else if (e.k === 'result') { if (open.delete(e.id) && !open.size) err = e.err; }
+			else if (e.k === 'prompt') { where = 'hall'; err = false; }
+			else if (e.k === 'approval') { // 承認を求めた。どのツール呼び出しの分かを突き合わせる
+				const hit = (e.id && open.get(e.id)) || [...open.values()].reverse().find((o) => o.e.tool === e.tool && !o.wait);
+				if (hit) hit.wait = e; else orphan = e;
+			} else if (e.k === 'answer') {
+				for (const o of open.values()) if (o.wait && ((e.req && o.wait.req === e.req) || (e.id && o.e.id === e.id))) o.wait = null;
 			}
-			else if (e.k === 'prompt') s = { where: 'hall', mode: 'think', label: '', detail: '' };
 		}
-		if (a.key === 'main' && s.mode === 'think' && lastK === 'text' && at - lastT > 4000) s = { ...s, where: 'hall', mode: 'idle' };
-		return s;
+		if (open.size) {
+			const all = [...open.values()], cur = all.find((o) => o.wait) || all[all.length - 1];
+			const mode = cur.wait ? 'approval' : cur.e.tool === 'AskUserQuestion' ? 'ask' : 'work';
+			return { where: catOf(cur.e.tool), mode, label: shortTool(cur.e.tool), detail: cur.wait?.detail || cur.e.detail };
+		}
+		if (a.key === 'main' && lastK === 'text' && at - lastT > 4000) return { where: 'hall', mode: 'idle', label: '', detail: '' };
+		return { where, mode: 'think', label: '', detail: '', err };
 	}
 	function tasksAt(at) {
 		let list = [];
@@ -395,9 +418,16 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 		for (const [a, s] of states) {
 			const p = pos.get(a.key); if (!s || s.gone || !p) continue;
 			const dots = '.'.repeat(1 + Math.floor(now / 350) % 3), who = a.n || 'Claude';
+			const waiting = s.mode === 'approval' || s.mode === 'ask';
+			if (waiting && !p.moving) { // 人の返事を待っている間は足元の輪が脈打つ
+				const [fx, fy] = P(p.x, p.y), r = (12 + 5 * Math.abs(Math.sin(now / 400))) * Math.max(S, .62);
+				g.strokeStyle = C.accent; g.lineWidth = 2.5; g.beginPath(); g.ellipse(fx, fy, r, r / 2, 0, 0, 7); g.stroke();
+			}
 			const txt = s.mode === 'done' ? `${who} 完了 ✓` : s.mode === 'idle' ? `${who} 指示待ち` : p.moving ? `${who} 移動中`
+				: s.mode === 'approval' ? `${who} 承認待ち ${s.label}` : s.mode === 'ask' ? `${who} 回答待ち`
 				: s.mode === 'work' ? `${who} ${s.label}${dots}` : `${who} 考え中${dots}`;
-			pill(txt, p.sx, p.sy, s.mode === 'done' ? C.ok : colorOf(a), a.n || s.mode === 'done' ? '#fff' : C.panel);
+			if (waiting && !p.moving) pill(txt, p.sx, p.sy, C.accent, '#1a2530');
+			else pill(txt, p.sx, p.sy, s.mode === 'done' ? C.ok : colorOf(a), a.n || s.mode === 'done' ? '#fff' : C.panel);
 		}
 		panels(states, tasks);
 		requestAnimationFrame(frame);
@@ -409,7 +439,7 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 	const badge = (a, cls) => `<span class="${cls}${a.n ? '' : ' main'}"${a.n ? ` style="background:var(--a${(a.n - 1) % 6 + 1})"` : ''}>${a.n || 'C'}</span>`;
 	let lastKey = '';
 	function panels(states, tasks) {
-		const shown = recs.filter((e) => e.t <= T && (e.k === 'tool' || e.k === 'prompt' || (e.k === 'result' && e.err)));
+		const shown = recs.filter((e) => e.t <= T && (e.k === 'tool' || e.k === 'prompt' || e.k === 'approval' || (e.k === 'result' && e.err)));
 		const key = states.map(([, s]) => s ? s.mode + s.label + s.detail + !!s.gone : '-').join('|') + shown.length + tasks.map((t) => t.status).join('');
 		if (mode === 'replay') {
 			$('clock').textContent = `${fmt(T - t0)} / ${fmt(t1 - t0)}`;
@@ -422,13 +452,20 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 			<div class="meter"><i style="width:${Math.round(doneN / tasks.length * 100)}%"></i></div>
 			<ul>${tasks.map((t) => `<li class="${esc(t.status)}"><span class="mark">${t.status === 'completed' ? '✓' : t.status === 'in_progress' ? '▶' : '・'}</span><span>${esc(t.subject)}</span></li>`).join('')}</ul></div>` : '';
 
+		const need = states.filter(([, s]) => s && (s.mode === 'approval' || s.mode === 'ask'));
+		$('alert').hidden = !need.length;
+		if (need.length) $('alert').textContent = need.map(([a, s]) => s.mode === 'approval'
+			? `${a.n ? a.desc : 'Claude'} が ${s.label} の実行許可を待っています`
+			: `${a.n ? a.desc : 'Claude'} が質問への回答を待っています`).join(' ／ ');
 		const live = states.filter(([, s]) => s && !s.gone), past = states.filter(([, s]) => s && s.gone);
 		const row = ([a, s]) => {
 			const st = s.mode === 'done' ? `<b>完了</b> ツール ${a.tools} 回`
 				: s.mode === 'idle' ? '<b>指示待ち</b>'
+				: s.mode === 'approval' ? `<b class="need">承認待ち</b> ${esc(s.label)} ${esc(s.detail)}`
+				: s.mode === 'ask' ? '<b class="need">質問への回答待ち</b>'
 				: s.mode === 'work' ? `<b>${esc(D[s.where].name)}で ${esc(s.label)}</b> ${esc(s.detail)}`
 				: `<b>考え中</b>${s.err ? ' 直前のツールが失敗' : ''}`;
-			return `<li class="${s.gone ? 'off' : ''}">${badge(a, 'badge')}<span class="name">${esc(a.desc)} <span style="color:var(--muted);font-weight:400">${esc(a.type)}</span></span><span class="state">${st}</span></li>`;
+			return `<li class="${s.gone ? 'off' : s.mode === 'approval' || s.mode === 'ask' ? 'wait' : ''}">${badge(a, 'badge')}<span class="name">${esc(a.desc)} <span style="color:var(--muted);font-weight:400">${esc(a.type)}</span></span><span class="state">${st}</span></li>`;
 		};
 		$('roster').innerHTML = (live.map(row).join('') + past.slice(-4).reverse().map(row).join('')
 			+ (past.length > 4 ? `<li class="empty" style="display:block">ほか ${past.length - 4} 体は完了済みです。</li>` : ''))
@@ -439,6 +476,7 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 			const a = byKey[e.w]; if (!a) return '';
 			const txt = e.k === 'prompt' ? `<b>ユーザーの指示</b> ${esc(e.text)}`
 				: e.k === 'result' ? '<span class="bad">ツールが失敗</span>'
+				: e.k === 'approval' ? `<b class="need">承認を求めています</b> ${esc(shortTool(e.tool))} ${esc(e.detail)}`
 				: `<b>${esc(shortTool(e.tool))}</b> ${esc(e.detail)}`;
 			return `<li><time>${stamp(e.t)}</time>${badge(a, 'n')}<span class="txt">${txt}</span></li>`;
 		}).join('') : '<li class="empty" style="display:block">記録はまだありません。</li>';
@@ -481,6 +519,14 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 		capability_disabled: 'この画面ではライブ表示を使えません。',
 	}[e?.code] || `読み取りに失敗しました (${e?.code || '不明'})。少し待ってからやり直してください。`);
 	const fromEvent = (it) => {
+		// 承認の問い合わせと、その返事 (形は Agent SDK の制御メッセージに合わせている)
+		const cq = it.control_request?.internal_anthropic_catchall, cr = it.control_response?.internal_anthropic_catchall;
+		if (cq?.request?.subtype === 'can_use_tool') {
+			const q = cq.request, i = q.input || {};
+			return { t: Date.parse(it.created_at), w: q.parent_tool_use_id || 'main', role: 'approval', tool: q.tool_name || 'ツール', id: q.tool_use_id, req: cq.request_id,
+				detail: i.description ?? i.command ?? i.file_path ?? i.url ?? '' };
+		}
+		if (cr?.response?.request_id) return { t: Date.parse(it.created_at), w: 'main', role: 'answer', req: cr.response.request_id };
 		const role = it.assistant ? 'assistant' : it.user ? 'user' : null; if (!role) return null;
 		const x = it[role].internal_anthropic_catchall || it[role];
 		const t = Date.parse(x.timestamp || it.created_at); if (!t || !x.message) return null;
@@ -488,7 +534,7 @@ h2 { font: 500 12px var(--display); letter-spacing: .1em; text-transform: upperc
 		if (w !== 'main' && (x.task_description || x.subagent_type) && !liveMeta.has(w)) liveMeta.set(w, { key: w, desc: x.task_description, type: x.subagent_type });
 		return { t, w, role, content: x.message.content, tur: x.tool_use_result, meta: x.isMeta };
 	};
-	const page = async (args) => unwrap(await mcp.callTool(SERVER, 'list_events', { session_id: watching, limit: 100, kinds: ['user', 'assistant'], ...args }, { cache: false }));
+	const page = async (args) => unwrap(await mcp.callTool(SERVER, 'list_events', { session_id: watching, limit: 100, kinds: ['user', 'assistant', 'control_request', 'control_response'], ...args }, { cache: false }));
 
 	async function watch(id) {
 		clearTimeout(timer); watching = id; raws = []; metaAgents = []; liveMeta.clear(); cursor = null; rebuild();
